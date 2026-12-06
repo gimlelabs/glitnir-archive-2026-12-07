@@ -6,6 +6,20 @@ from typing import TypeVar
 _Path = TypeVar("_Path", bound=PurePath)
 
 
+def is_relative_path(path: PurePath, root: PurePath) -> bool:
+    """Return pathlib's lexical containment predicate without ancestor walks.
+
+    This performs no filesystem validation. Callers must still resolve input
+    links and validate live bindings at their existing boundaries. Windows keeps
+    its native drive and case rules through the standard-library implementation.
+    """
+    if isinstance(path, PureWindowsPath):
+        return path.is_relative_to(root)
+    base = path.with_segments(root)
+    prefix = base.parts
+    return path.anchor == base.anchor and path.parts[: len(prefix)] == prefix
+
+
 def relative_path(path: _Path, root: PurePath) -> _Path:
     """Return ``path.relative_to(root)`` with a POSIX component-prefix fast path.
 

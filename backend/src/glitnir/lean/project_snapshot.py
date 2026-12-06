@@ -32,7 +32,7 @@ from glitnir.lean.artifact_store import ArtifactStore, StoreError
 from glitnir.lean.artifacts import map_artifacts
 from glitnir.lean.environment import MAX_SOURCE_BYTES
 from glitnir.lean.limits import check_seconds
-from glitnir.lean.paths import relative_path
+from glitnir.lean.paths import is_relative_path, relative_path
 from glitnir.lean.project import read_regular
 
 # Snapshots link to stored files rather than copying them, and the store keeps
@@ -714,7 +714,7 @@ def _capture_inputs(
         """
         nonlocal total
         roots = (toolchain,) if project is None else (toolchain, project)
-        if not any(original.resolve().is_relative_to(root) for root in roots):
+        if not any(is_relative_path(original.resolve(), root) for root in roots):
             raise SnapshotError(
                 "Snapshot input escaped the selected project/toolchain."
             )
@@ -769,7 +769,7 @@ def _capture_inputs(
         if project is None or relative.is_absolute() or ".." in relative.parts:
             raise SnapshotError("Invalid prepared configuration path.")
         original = project / relative
-        if not original.resolve().is_relative_to(project):
+        if not is_relative_path(original.resolve(), project):
             raise SnapshotError("Prepared configuration escaped the project.")
         target = frozen / "resolution-inputs" / relative
         if expected is None:
@@ -803,7 +803,7 @@ def _capture_inputs(
         if original.suffix in (".a", ".ilean", ".tbd"):
             continue
         resolved = original.resolve()
-        if not resolved.is_relative_to(toolchain):
+        if not is_relative_path(resolved, toolchain):
             raise SnapshotError("A toolchain library points outside its installation.")
         copy(
             resolved,
