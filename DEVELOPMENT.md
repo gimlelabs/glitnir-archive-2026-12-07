@@ -91,6 +91,8 @@ The repository has three parts:
   lifetime, output limits and performance evidence.
   [Reference report staging](docs/reference-report-staging.md) describes the
   sparse reference namespace and the unchanged candidate provenance layout.
+  [Reader startup](docs/reader-startup.md) describes the frontend import boundary,
+  private native timing fields and pinned-baseline oracle.
   The [remaining Mathlib bottlenecks](docs/mathlib-check-bottlenecks.md) profile
   prioritizes path/staging work and separates it from reader import loading.
   [Lexical path calculations](docs/lexical-paths.md) describes the POSIX fast
