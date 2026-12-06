@@ -48,11 +48,14 @@ Readers that emit private native timing fields also report header/import setup,
 command work and module writing. Header time includes plugin/initializer work.
 Reader wall time minus the native `main` interval is an outside-main residual:
 startup/compilation plus final report serialization/write, exit and supervision.
-It is not an exact bootstrap measurement. Compare total wall/CPU as well, since
+It is not an exact bootstrap measurement. Compare reader wall and checker Python
+CPU as well, since
 a narrower bootstrap import may move work into project header loading.
 
 `self_max_rss_bytes` is Python worker RSS; `max_waited_child_rss_bytes` is the
-largest waited child during the whole check, not reader-only memory or a
+largest waited child during the whole check. On Linux, sandbox wrappers mean this
+RSS and each native span's `waited_child_cpu_s`/`waited_child_major_faults` do not
+measure Lean itself. They cannot establish reader memory, native CPU or a
 simultaneous process-tree total. Command capacity minima cover successful samples;
 if a capacity gate trips, the error includes its breaching value. Safe command
 receipts and failure metrics are uploaded alongside results, excluding raw logs.

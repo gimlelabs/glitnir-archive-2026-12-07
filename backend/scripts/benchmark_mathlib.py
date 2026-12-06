@@ -441,11 +441,11 @@ def worker(root: Path, phase: str, verify: bool) -> None:
                 {
                     "program": program.name if program else "compile",
                     "wall_s": time.monotonic() - started,
-                    "cpu_s": usage.ru_utime
+                    "waited_child_cpu_s": usage.ru_utime
                     + usage.ru_stime
                     - cpu.ru_utime
                     - cpu.ru_stime,
-                    "major_faults": usage.ru_majflt - cpu.ru_majflt,
+                    "waited_child_major_faults": usage.ru_majflt - cpu.ru_majflt,
                 }
             )
             if program:
