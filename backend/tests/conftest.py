@@ -25,11 +25,12 @@ from glitnir.service.preview import SourcePreviewService
 
 
 @pytest.fixture
-def mathlib_benchmark_script() -> ModuleType:
+def mathlib_benchmark_script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """Load the optional benchmark driver without running its CLI."""
     import importlib.util
 
     script = Path(__file__).parent.parent / "scripts/benchmark_mathlib.py"
+    monkeypatch.syspath_prepend(str(script.parent))
     spec = importlib.util.spec_from_file_location(
         "mathlib_benchmark_under_test", script
     )
@@ -37,6 +38,129 @@ def mathlib_benchmark_script() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture
+def benchmark_resources_script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Import the diagnostic process sampler without starting a command."""
+    import importlib
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parent.parent / "scripts"))
+    return importlib.import_module("benchmark_resources")
+
+
+@pytest.fixture
+def proc_table(tmp_path):
+    """Write synthetic kernel stat rows, replacing the whole observed table."""
+    root = tmp_path / "proc"
+    root.mkdir()
+
+    def write(rows):
+        for directory in root.iterdir():
+            shutil.rmtree(directory)
+        for row in rows:
+            fields = ["0"] * 22
+            fields[0] = row.get("state", "S")
+            fields[1] = str(row["parent"])
+            fields[11] = str(row.get("user", 0))
+            fields[12] = str(row.get("system", 0))
+            fields[13] = fields[14] = "10000000"  # child CPU must not count twice
+            fields[19] = str(row["start"])
+            fields[21] = str(row.get("pages", 0))
+            directory = root / str(row["pid"])
+            directory.mkdir()
+            (directory / "stat").write_text(
+                f'{row["pid"]} ({row.get("name", "lean")}) ' + " ".join(fields) + "\n"
+            )
+
+    return root, write
+
+
+@pytest.fixture
+def benchmark_batch_root(tmp_path):
+    """Private log/report roots for real supervised command-batch regressions."""
+    for name in ("logs", "report"):
+        (tmp_path / name).mkdir(mode=0o700)
+    return tmp_path
+
+
+@pytest.fixture
+def qualification_evidence():
+    """Independent complete receipts for semantic, budget and cleanup gates."""
+    settings = {"lean_memory_mb": 6144, "lean_thread_arguments": ["-j2"]}
+    helpers = {
+        name: "b" * 64
+        for name in (
+            "ProjectRead.lean",
+            "ProjectReport.lean",
+            "ProjectReplay.lean",
+        )
+    }
+
+    def tree():
+        return {
+            "root_identity_bound": True,
+            "sample_count": 10,
+            "remaining_observed_descendants": 0,
+            "unresolved_observed_descendants": 0,
+            "sampled_max_lean_processes": 2,
+        }
+
+    results = []
+    for started, ended in ((1, 5), (6, 10), (11, 16), (11.2, 16.2)):
+        results.append(
+            {
+                "status": "checked_snapshot",
+                "replay": "imports cached",
+                "source_sha256": (
+                    "b65bc83085d1c40691c3ee44f9e011039b"
+                    "33884952e2abe8626907428477b1c7"
+                ),
+                "theorems": [
+                    {"name": f"polynomial_{index:02}", "status": "checked"}
+                    for index in range(12)
+                ],
+                "input_map_identity": "a" * 64,
+                "snapshot_bytes": 123,
+                "helper_sha256": dict(helpers),
+                "reader_source_sha256": "b" * 64,
+                "settings": dict(settings),
+                "remaining_scratch_directories": [],
+                "check_started_monotonic_s": started,
+                "check_ended_monotonic_s": ended,
+                "artifact_leases": [
+                    {"used_count": 123, "used_sha256": "d" * 64, "added_bytes": 0}
+                ],
+            }
+        )
+    batches = []
+    for mode, intervals in (
+        ("sequential", ((0, 4), (5, 9))),
+        ("concurrent", ((0, 5), (0.2, 5.2))),
+    ):
+        batches.append(
+            {
+                "mode": mode,
+                "status": "completed",
+                "process_tree": tree(),
+                "commands": [
+                    {
+                        "launch_offset_s": begin,
+                        "reaped_offset_s": end,
+                        "leader_reaped": True,
+                        "cancelled_by_batch": False,
+                        "process_tree": tree(),
+                    }
+                    for begin, end in intervals
+                ],
+            }
+        )
+    reports = [
+        {"reference": {"constants": []}, "candidate": {"constants": []}}
+        for _ in results
+    ]
+    control = {"reader_source_sha256": "b" * 64, "helper_sha256": helpers}
+    return results, reports, batches, settings, control
 
 
 @pytest.fixture

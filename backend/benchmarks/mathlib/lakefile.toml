@@ -1,5 +1,5 @@
 name = "glitnir_qualification"
-defaultTargets = ["MathlibProofs"]
+defaultTargets = ["MathlibProofs", "MathlibProofHeavy"]
 
 [[require]]
 name = "mathlib"
@@ -9,3 +9,6 @@ rev = "fc4f59e577feb1a4956671bc04ac18aaaf8cd842"
 
 [[lean_lib]]
 name = "MathlibProofs"
+
+[[lean_lib]]
+name = "MathlibProofHeavy"

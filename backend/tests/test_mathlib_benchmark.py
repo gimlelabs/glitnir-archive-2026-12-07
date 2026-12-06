@@ -42,8 +42,22 @@ def _result() -> dict[str, Any]:
     """A complete warm check result, independent of helper implementation."""
     return {
         "status": "checked_snapshot",
+        "source_sha256": (
+            "9dcb85c6b95a7e4e85ead676ac93edca402b" "f07ae5225c7ff70e2e5c33fd0b82"
+        ),
         "replay": "imports cached",
-        "theorems": [{"name": f"t{i}", "status": "checked"} for i in range(7)],
+        "theorems": [
+            {"name": name, "status": "checked"}
+            for name in (
+                "c_ring",
+                "c_linarith",
+                "c_normnum",
+                "c_aesop",
+                "c_ext",
+                "c_positivity",
+                "c_induction",
+            )
+        ],
         "input_map_identity": "a" * 64,
         "snapshot_bytes": 123,
         "settings": {"lean_memory_mb": 14336, "lean_thread_arguments": []},
@@ -326,3 +340,75 @@ def test_benchmark_reader_timings_are_diagnostic_and_bounded(
             },
             0.1,
         )
+
+
+def test_qualification_budget_reserves_host_memory_before_selecting_limits(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """A small host is refused, rather than clamped upward into overcommit."""
+    gib = 1024**3
+    select = mathlib_benchmark_script.worker_settings
+    assert select({"memory_bytes": 16 * gib, "cpus": 4}) == {
+        "lean_memory_mb": 6144,
+        "lean_thread_arguments": ["-j2"],
+    }
+    assert select({"memory_bytes": 128 * gib, "cpus": 8})["lean_memory_mb"] == 16384
+    for host in (
+        {"memory_bytes": 10 * gib, "cpus": 4},
+        {"memory_bytes": 16 * gib, "cpus": 2},
+    ):
+        with pytest.raises(RuntimeError):
+            select(host)
+
+
+def test_qualification_requires_all_named_checked_theorems(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """Counts alone cannot hide a missing, repeated or admitted own theorem."""
+    source = "b65bc83085d1c40691c3ee44f9e011039b33884952e2abe8626907428477b1c7"
+    result = {
+        "status": "checked_snapshot",
+        "source_sha256": source,
+        "theorems": [
+            {"name": f"polynomial_{i:02}", "status": "checked"} for i in range(12)
+        ],
+    }
+    check = mathlib_benchmark_script.require_checked
+    check(result, "MathlibProofHeavy")
+    missing = copy.deepcopy(result)
+    missing["theorems"][0]["name"] = "polynomial_01"
+    with pytest.raises(ValueError):
+        check(missing, "MathlibProofHeavy")
+    admitted = copy.deepcopy(result)
+    admitted["theorems"][4]["status"] = "admitted"
+    with pytest.raises(ValueError):
+        check(admitted, "MathlibProofHeavy")
+    with pytest.raises(ValueError):
+        check({**result, "source_sha256": "0" * 64}, "MathlibProofHeavy")
+
+
+def test_worker_phase_environments_isolate_temporary_slots_and_remove_authority(
+    mathlib_benchmark_script: ModuleType,
+    tmp_path: Path,
+) -> None:
+    """Two lanes share caches, but never temp slots, output paths or capabilities."""
+    base = {
+        "GLITNIR_SERVER_TOKEN": "do-not-pass",
+        "GLITNIR_EXECUTION_BACKEND": "remote",
+    }
+    settings = {"lean_memory_mb": 6144, "lean_thread_arguments": ["-j2"]}
+    first = mathlib_benchmark_script.phase_environment(
+        tmp_path, "heavy-concurrent-1", base, settings
+    )
+    second = mathlib_benchmark_script.phase_environment(
+        tmp_path, "heavy-concurrent-2", base, settings
+    )
+    assert first["TMPDIR"] != second["TMPDIR"]
+    assert first["XDG_CACHE_HOME"] == second["XDG_CACHE_HOME"]
+    assert first["GLITNIR_MEMORY_LIMIT_MB"] == "6144"
+    assert first["GLITNIR_LEAN_THREADS"] == "2"
+    assert "GLITNIR_SERVER_TOKEN" not in first
+    assert "GLITNIR_EXECUTION_BACKEND" not in first
+    assert base["GLITNIR_SERVER_TOKEN"] == "do-not-pass"
+    with pytest.raises(ValueError):
+        mathlib_benchmark_script.phase_environment(tmp_path, "../../escape", base)
