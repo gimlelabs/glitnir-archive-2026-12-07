@@ -64,6 +64,7 @@ from glitnir.lean.replay import (
     replayed_axioms,
     toolchain_provenance,
 )
+from glitnir.lean.report_staging import reference_tree
 from glitnir.lean.reports import (
     claim_uses,
     compare_reports,
@@ -304,6 +305,7 @@ class _Frozen:
     replay: Path
     identity: str
     deadline: float
+    cancel: threading.Event
     memory: int
     setup_path: Path
     tag: str
@@ -461,6 +463,7 @@ def _capture(
         replay=replay,
         identity=identity,
         deadline=deadline,
+        cancel=check.cancel,
         memory=memory,
         setup_path=setup_path,
         tag=tag,
@@ -611,11 +614,22 @@ def _report_root(frozen: _Frozen, environment: _Environment, key: str) -> Path:
     isolated.mkdir()
     # Lean resolves a namespace from its first search root. Present
     # the checked module and its frozen dependencies in one tree.
-    for dependency in frozen.snapshot.artifacts.rglob("*"):
-        if dependency.is_file():
-            target = isolated / relative_path(dependency, frozen.snapshot.artifacts)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(dependency)
+    if key == "reference":
+        reference_tree(
+            frozen.snapshot,
+            isolated,
+            environment.module,
+            cancel=frozen.cancel,
+            deadline=frozen.deadline,
+        )
+    else:
+        # Candidate closure paths are checked by replay.module_files against
+        # this exact per-file link chain; keep that provenance boundary intact.
+        for dependency in frozen.snapshot.artifacts.rglob("*"):
+            if dependency.is_file():
+                target = isolated / relative_path(dependency, frozen.snapshot.artifacts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.symlink_to(dependency)
     _isolate(frozen.builds[key], isolated, environment.module)
     return isolated
 
