@@ -9,18 +9,79 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NoReturn
 
 import pytest
 
 from glitnir.lean.checked_inputs import InputManifest
+from glitnir.lean.project_snapshot import ProjectSnapshot
 from glitnir.preview import snapshot as preview_snapshot
 from glitnir.providers import EvidenceProvider, EvidenceRequest, Providers
 from glitnir.service import preview as source_preview
 from glitnir.service import runs as source_runs
 from glitnir.service.preview import SourcePreviewService
+
+
+@pytest.fixture
+def report_staging(tmp_path, request):
+    """A frozen artifact tree with realistic CAS leaf links and separate builds."""
+    module = getattr(request, "param", "Own")
+    artifacts = tmp_path / "snapshot/artifacts"
+    artifacts.mkdir(parents=True)
+    store = tmp_path / "store"
+    store.mkdir()
+    names = [
+        "Library/One.olean",
+        "Library/Deep/Two.olean",
+        "Library/Deep/Two.olean.private",
+        "Foo/Other.olean",
+        "Foo/Bar/Child.olean",
+        "Foo/Bar/Child.olean.server",
+    ]
+    digests = {}
+    for name in names:
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        stored = store / digest[:2] / digest
+        stored.parent.mkdir(exist_ok=True)
+        stored.write_bytes(name.encode())
+        stored.chmod(0o400)
+        target = artifacts / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(stored)
+        digests["artifacts/" + name] = digest
+    root = tmp_path / "check"
+    root.mkdir()
+    builds = {}
+    for key in ("reference", "candidate"):
+        builds[key] = root / key
+        own = builds[key] / Path(*module.split("."))
+        own.parent.mkdir(parents=True)
+        for suffix in (".olean", ".olean.server", ".olean.private"):
+            Path(str(own) + suffix).write_bytes(key.encode() + suffix.encode())
+    frozen = SimpleNamespace(
+        root=root,
+        builds=builds,
+        cancel=threading.Event(),
+        deadline=time.monotonic() + 60,
+        snapshot=ProjectSnapshot(
+            root=artifacts.parent,
+            toolchain=tmp_path / "toolchain",
+            artifacts=artifacts,
+            source=tmp_path / "Source.lean",
+            setup={},
+            identity="",
+            bytes=0,
+            files=len(digests),
+            digests=digests,
+            stores={"artifacts": store},
+        ),
+    )
+    return frozen, SimpleNamespace(module=module)
 
 
 @pytest.fixture
