@@ -6,11 +6,13 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from glitnir.lean import paths
 from glitnir.lean.paths import relative_path
 
 
 def assert_relative_matches(path: PurePath, root: PurePath) -> None:
     """Use pathlib as the oracle for both rejection and exact returned spelling."""
+    assert paths.is_relative_path(path, root) is path.is_relative_to(root)
     try:
         expected = path.relative_to(root)
     except ValueError:
@@ -136,3 +138,15 @@ def test_relative_path_matches_pathlib_for_generated_paths(
 ) -> None:
     """Random names and ancestry combinations retain stdlib return/raise semantics."""
     assert_relative_matches(*case)
+
+
+def test_lexical_containment_never_claims_physical_containment(tmp_path: Path) -> None:
+    """The caller must still resolve each linked input before checking its root."""
+    root = tmp_path / "project"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    linked = root / "input"
+    linked.symlink_to(outside)
+    assert paths.is_relative_path(linked, root)
+    assert not paths.is_relative_path(linked.resolve(), root)

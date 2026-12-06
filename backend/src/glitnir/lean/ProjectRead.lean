@@ -35,7 +35,7 @@ end, and never relies on this untrusted report for that.
 This program elaborates the source's own code, so its report is untrusted: the
 checker finds every `example` keyword itself with its own lexer, requires this
 report to account for exactly those, and takes from it only which are claims. -/
-import Lean
+import Lean.Elab.Frontend
 open Lean Elab
 
 private def theoremCommand (stx : Syntax) : Bool :=
@@ -161,6 +161,7 @@ private def statementText (name : Name) : Command.CommandElabM (Option String) :
 
 /-- Read a frozen source and emit reference module plus source declaration ranges. -/
 def main (args : List String) : IO UInt32 := do
+  let started ← IO.monoNanosNow
   let (source, setupFile, artifactRoot, tag, output, report, rest?) ← match args with
     | [s, c, a, t, o, r] => pure (s, c, a, t, o, r, none)
     | [s, c, a, t, o, r, rest] => pure (s, c, a, t, o, r, some rest)
@@ -176,11 +177,13 @@ def main (args : List String) : IO UInt32 := do
   if ← errors headerLog then return 3
   let isModule := setup.isModule || HeaderSyntax.isModule header
   let opts := Elab.async.set (maxHeartbeats.set setup.options.toOptions 1000000) false
+  let headerStarted ← IO.monoNanosNow
   unsafe enableInitializersExecution
   setup.dynlibs.forM Lean.loadDynlib
   let (env, messages) ← processHeaderCore 0 (HeaderSyntax.imports header)
     isModule opts headerLog inputCtx (mainModule := setup.name)
     (package? := setup.package?) (arts := setup.importArts) (plugins := setup.plugins)
+  let imported ← IO.monoNanosNow
   if ← errors messages then return 3
   let mut state := Command.mkState env {} opts
   let mut parser := parserState
@@ -314,7 +317,17 @@ def main (args : List String) : IO UInt32 := do
         "the last line of a claim")
       writeFailure report start declarations
       return 4
+  let commandsDone ← IO.monoNanosNow
   writeModule state.env ⟨output⟩
+  let written ← IO.monoNanosNow
+  -- Diagnostic durations only: the parent ignores them when deciding a check.
+  let timing := Json.mkObj [
+    ("main", toJson (written - started)),
+    ("before_header", toJson (headerStarted - started)),
+    ("header", toJson (imported - headerStarted)),
+    ("commands", toJson (commandsDone - imported)),
+    ("write", toJson (written - commandsDone))]
   IO.FS.writeFile report (Json.mkObj [
-    ("declarations", toJson declarations), ("examples", toJson unclaimed)]).compress
+    ("declarations", toJson declarations), ("examples", toJson unclaimed),
+    ("timing_ns", timing)]).compress
   return 0

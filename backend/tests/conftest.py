@@ -1806,3 +1806,131 @@ def paired_report_inputs(tmp_path, request, project_toolchain):
         _isolate(build, isolated, "PairSubject")
         roots.append(isolated)
     return roots, artifacts, reporter, oracle, run
+
+
+@pytest.fixture
+def reader_startup_oracle(tmp_path, project_toolchain):
+    """Run pinned broad/current readers on identical readonly source/setup bytes."""
+    import json
+    import threading
+    import time
+
+    from glitnir.lean.observer import run_observer
+    from glitnir.lean.project_checking import PROGRAMS
+    from glitnir.lean.project_snapshot import SnapshotError
+
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    repository = Path(__file__).resolve().parents[2]
+    baseline = programs / "Baseline.lean"
+    baseline.write_bytes(
+        subprocess.check_output(
+            [
+                "git",
+                "show",
+                "de2af9fff475135f25c1a3c8fa455a3803c84732:"
+                "backend/src/glitnir/lean/ProjectRead.lean",
+            ],
+            cwd=repository,
+            timeout=30,
+        )
+    )
+    current = programs / "Current.lean"
+    shutil.copyfile(PROGRAMS / "ProjectRead.lean", current)
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    artifacts = inputs / "artifacts"
+    artifacts.mkdir()
+    source = inputs / "ReaderSubject.lean"
+    setup = inputs / "setup.json"
+
+    def compare(text, rest=None):
+        source.write_text(text)
+        if "import ReaderPlugin" in text:
+            plugin = inputs / "ReaderPlugin.lean"
+            plugin.write_text(
+                "import Lean.Elab.Command\nimport Lean.Elab.Term\n"
+                "open Lean Elab Term\n"
+                "initialize marker : IO.Ref Nat ← IO.mkRef 7\n"
+                'elab "initialTruth" : term => do\n'
+                '  unless (← marker.get) == 7 do throwError "initializer missing"\n'
+                "  return mkConst ``True\n"
+            )
+            assert (
+                run_observer(
+                    project_toolchain,
+                    [
+                        "lean",
+                        "-M4096",
+                        "-R",
+                        str(inputs),
+                        "-o",
+                        str(artifacts / "ReaderPlugin.olean"),
+                        str(plugin),
+                    ],
+                    cwd=artifacts,
+                    readable=[project_toolchain, plugin],
+                    writable=True,
+                    cancel=threading.Event(),
+                    deadline=time.monotonic() + 120,
+                )
+                == ""
+            )
+        setup.write_text(
+            json.dumps(
+                {
+                    "name": "ReaderSubject",
+                    "isModule": text.startswith("module\n"),
+                    "importArts": {},
+                    "plugins": [],
+                    "dynlibs": [],
+                    "options": {},
+                }
+            )
+        )
+        rows = []
+        for program in (baseline, current):
+            output = tmp_path / program.stem
+            output.mkdir()
+            report = output / "report.json"
+            continuation = []
+            if rest is not None:
+                rest_file = inputs / "Rest.lean"
+                rest_file.write_text(rest)
+                continuation = [str(rest_file)]
+            try:
+                message = run_observer(
+                    project_toolchain,
+                    [
+                        "lean",
+                        "-M4096",
+                        "--run",
+                        str(program),
+                        str(source),
+                        str(setup),
+                        str(artifacts),
+                        "_glitnir_oracle_",
+                        str(output / "ReaderSubject.olean"),
+                        str(report),
+                        *continuation,
+                    ],
+                    cwd=output,
+                    readable=[project_toolchain, inputs, programs],
+                    writable=True,
+                    cancel=threading.Event(),
+                    deadline=time.monotonic() + 120,
+                )
+            except SnapshotError as error:
+                message = str(error)
+            rows.append(
+                {
+                    "message": message,
+                    "report": json.loads(report.read_text()) if report.exists() else {},
+                    "module_files": {
+                        path.name: path.read_bytes() for path in output.glob("*.olean*")
+                    },
+                }
+            )
+        return rows
+
+    return compare
