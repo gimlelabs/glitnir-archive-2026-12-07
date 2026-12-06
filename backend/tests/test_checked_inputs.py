@@ -22,6 +22,45 @@ from glitnir.preview.snapshot import Fingerprints
 from glitnir.service.preview import SourcePreviewService
 
 
+def test_input_entry_rejects_a_component_prefix_collision(tmp_path: Path) -> None:
+    """A similarly spelled sibling directory is not a recorded input root."""
+    with pytest.raises(ValueError, match="outside the recorded roots"):
+        inputs._entry(
+            "sources/A.lean",
+            tmp_path / "project-other/A.lean",
+            "a" * 64,
+            {"project": tmp_path / "project"},
+        )
+
+
+@pytest.mark.parametrize("tail", [".", "../outside", "bad\\name", "bad\x00name"])
+def test_input_entry_keeps_the_portable_path_validator(
+    tmp_path: Path, tail: str
+) -> None:
+    """Lexical projection still rejects dot paths and unrecordable names."""
+    root = tmp_path / "project"
+    with pytest.raises(ValueError, match="outside the recorded roots"):
+        inputs._entry("sources/A.lean", root / tail, "a" * 64, {"project": root})
+
+
+def test_input_entry_uses_the_first_root_with_a_valid_relative_name(
+    tmp_path: Path,
+) -> None:
+    """A rejected dot projection cannot prevent a later valid portable entry."""
+    original = tmp_path / "project/α.olean.private"
+    assert inputs._entry(
+        "artifacts/α.olean.private",
+        original,
+        "a" * 64,
+        {"toolchain": original, "project": original.parent},
+    ) == {
+        "name": "artifacts/α.olean.private",
+        "root": "project",
+        "path": "α.olean.private",
+        "digest": "a" * 64,
+    }
+
+
 def test_large_input_map_round_trip_keeps_count_and_byte_bounds(
     large_checked_input_manifest: InputManifest,
     tmp_path: Path,

@@ -32,6 +32,7 @@ from glitnir.lean.artifact_store import ArtifactStore, StoreError
 from glitnir.lean.artifacts import map_artifacts
 from glitnir.lean.environment import MAX_SOURCE_BYTES
 from glitnir.lean.limits import check_seconds
+from glitnir.lean.paths import relative_path
 from glitnir.lean.project import read_regular
 
 # Snapshots link to stored files rather than copying them, and the store keeps
@@ -727,7 +728,7 @@ def _capture_inputs(
                 f"({MAX_SNAPSHOT_BYTES // 1024**3} GiB)."
             )
         limit = min(MAX_FILE_BYTES, MAX_SNAPSHOT_BYTES - total)
-        relative = str(target.relative_to(frozen))
+        relative = str(relative_path(target, frozen))
         if kept == "private":
             digest = copy_file(
                 original,

@@ -91,6 +91,8 @@ The repository has three parts:
   lifetime, output limits and performance evidence.
   The [remaining Mathlib bottlenecks](docs/mathlib-check-bottlenecks.md) profile
   prioritizes path/staging work and separates it from reader import loading.
+  [Lexical path calculations](docs/lexical-paths.md) describes the POSIX fast
+  path and the filesystem/provenance checks it leaves in place.
 - **Replay inventory.** Prepared inspection asks Lake for the full private import
   closure needed by reporting and kernel replay, including non-exported imports.
   It preserves the saved source's module flag and visibility. Fingerprint v5

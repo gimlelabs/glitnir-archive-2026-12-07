@@ -39,6 +39,7 @@ from glitnir.lean.observer import (
     PAIRED_OUTPUT_BYTES,
     run_observer,
 )
+from glitnir.lean.paths import relative_path
 from glitnir.lean.prepared_packages import Resolution
 from glitnir.lean.project import describe_project, read_regular
 from glitnir.lean.project_inspection import (
@@ -612,7 +613,7 @@ def _report_root(frozen: _Frozen, environment: _Environment, key: str) -> Path:
     # the checked module and its frozen dependencies in one tree.
     for dependency in frozen.snapshot.artifacts.rglob("*"):
         if dependency.is_file():
-            target = isolated / dependency.relative_to(frozen.snapshot.artifacts)
+            target = isolated / relative_path(dependency, frozen.snapshot.artifacts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.symlink_to(dependency)
     _isolate(frozen.builds[key], isolated, environment.module)

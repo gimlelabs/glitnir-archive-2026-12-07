@@ -1,0 +1,37 @@
+# Lexical path calculations
+
+`glitnir.lean.paths.relative_path` implements the default, non-`walk_up`
+`path.relative_to(root)` operation with a POSIX component-prefix comparison.
+It converts the root through the path's public `with_segments` API, checks
+anchors and complete components, then returns the remaining components in the
+same path type. Windows paths use pathlib directly, preserving its drive, UNC,
+case and interior-colon parsing rules.
+
+This helper performs no filesystem I/O and retains no state. It does not resolve
+links, establish real containment, validate a stored path or cache a validation.
+An absolute path is distinct from an empty relative root, `/` from `//`, and a
+component prefix such as `project` from its sibling `project-other`. Lexical `..`
+components remain lexical; callers keep their existing rejection/validation.
+
+The fast path is used only for four relative-name calculations:
+
+- Actual-input map entries.
+- Actual-input inventory names.
+- Snapshot destination names relative to the snapshot root.
+- Dependency names relative to the frozen artifacts during report-tree creation.
+
+Source `resolve` calls and `is_relative_to` containment checks remain. No-follow
+opens, regular-file/type checks, directory identity and final binding validation,
+fresh hashing, output limits, deadlines, cancellation and replay provenance are
+unchanged. No directory-alias layout changes are included. Persisted input-map
+names and identities must remain byte-for-byte compatible.
+
+Tests compare exact return spelling, path type and `ValueError` behavior against
+pathlib for fixed and generated paths. They cover empty roots, anchors, deep
+names, dots, Unicode, prefix collisions, mixed path flavours, drive-relative and
+UNC paths, and interior drive-like components. Input-map regressions separately
+retain portable-name rejection and first-usable-root selection.
+
+Performance evidence belongs to matched installed baseline/candidate Mathlib
+checks, with unchanged captured inputs, report JSON and Lean helper bytes. The
+historical profiling timings are context, not a causal comparison for this change.
