@@ -66,7 +66,10 @@ def validate_verification(result: dict[str, Any]) -> None:
 
 
 def validate_comparison(
-    results: list[dict[str, Any]], reports: list[dict[str, Any]]
+    results: list[dict[str, Any]],
+    reports: list[dict[str, Any]],
+    *,
+    allow_reader_change: bool = False,
 ) -> None:
     """Reject timing comparisons unless all four checks did equivalent work."""
     if len(results) != 4 or len(reports) != 4:
@@ -84,9 +87,29 @@ def validate_comparison(
             raise ValueError(
                 "A warm run did not independently check all seven theorems"
             )
-    for field in ("input_map_identity", "snapshot_bytes", "helper_sha256", "settings"):
+    for field in ("input_map_identity", "snapshot_bytes", "settings"):
         if any(result.get(field) != results[0].get(field) for result in results):
             raise ValueError(f"Comparison changed {field}")
+    for result in results:
+        if result["helper_sha256"]["ProjectRead.lean"] != result.get(
+            "reader_source_sha256"
+        ):
+            raise ValueError("The reader does not match its verified installed source")
+    helpers = [
+        {
+            name: digest
+            for name, digest in result["helper_sha256"].items()
+            if not allow_reader_change or name != "ProjectRead.lean"
+        }
+        for result in results
+    ]
+    if any(value != helpers[0] for value in helpers):
+        raise ValueError("Comparison changed protected helper bytes")
+    if any(
+        results[a]["helper_sha256"] != results[b]["helper_sha256"]
+        for a, b in ((0, 2), (1, 3))
+    ):
+        raise ValueError("Helper bytes changed between a runtime's trials")
     if set(results[0].get("settings", {})) != {
         "lean_memory_mb",
         "lean_thread_arguments",
@@ -120,11 +143,24 @@ def normalized(value: dict[str, Any], root: Path) -> dict[str, Any]:
     return result
 
 
+def validate_reader_timings(value: dict[str, Any], elapsed: float) -> None:
+    """Accept absent legacy diagnostics or bounded monotonic native durations."""
+    if not value:
+        return
+    if (
+        set(value) != {"main", "before_header", "header", "commands", "write"}
+        or any(type(duration) is not int or duration < 0 for duration in value.values())
+        or value["main"] != sum(v for k, v in value.items() if k != "main")
+        or value["main"] > elapsed * 1e9 + 10_000_000
+    ):
+        raise ValueError("Invalid diagnostic reader durations")
+
+
 def capacity(root: Path) -> dict[str, Any]:
     """Observe host capacity; refuse measurements below the existing disk floor."""
     free = shutil.disk_usage(root).free
     if free < MIN_FREE:
-        raise RuntimeError("Stopped benchmark to preserve the 10 GiB disk floor")
+        raise RuntimeError(f"Stopped at {free} free bytes to preserve the 10 GiB floor")
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     available = None
     if sys.platform == "linux":
@@ -132,7 +168,9 @@ def capacity(root: Path) -> dict[str, Any]:
             if line.startswith("MemAvailable:"):
                 available = int(line.split()[1]) * 1024
     if available is not None and available < 512 * 1024**2:
-        raise RuntimeError("Stopped benchmark to preserve host memory headroom")
+        raise RuntimeError(
+            f"Stopped at {available} available bytes to preserve memory headroom"
+        )
     return {
         "free_bytes": free,
         "memory_bytes": memory,
@@ -172,8 +210,11 @@ def command(
 ) -> None:
     """Bound preparation/check commands by elapsed time and remaining disk."""
     started = time.monotonic()
-    minimum_free = capacity(root)["free_bytes"]
+    initial = capacity(root)
+    minimum_free = initial["free_bytes"]
+    minimum_available = initial.get("available_memory_bytes")
     written = 0
+    print(f"::notice title=Mathlib benchmark::{log.stem}", flush=True)
     with log.open("wb") as output:
         process = subprocess.Popen(
             arguments,
@@ -190,7 +231,15 @@ def command(
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
                 while True:
-                    minimum_free = min(minimum_free, capacity(root)["free_bytes"])
+                    host = capacity(root)
+                    minimum_free = min(minimum_free, host["free_bytes"])
+                    available = host.get("available_memory_bytes")
+                    if available is not None:
+                        minimum_available = (
+                            available
+                            if minimum_available is None
+                            else min(minimum_available, available)
+                        )
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Benchmark command reached its deadline")
                     ready = selector.select(timeout=0.1)
@@ -216,16 +265,20 @@ def command(
             stop_group(process)
             if process.stdout is not None:
                 process.stdout.close()
-            write_json(
-                log.with_suffix(".json"),
-                {
-                    "returncode": process.returncode,
-                    "wall_s": time.monotonic() - started,
-                    "min_free_bytes": minimum_free,
-                    "leader_reaped": process.poll() is not None,
-                    "log_bytes": written,
-                },
-            )
+            receipt = {
+                "returncode": process.returncode,
+                "wall_s": time.monotonic() - started,
+                "min_free_bytes": minimum_free,
+                "leader_reaped": process.poll() is not None,
+                "log_bytes": written,
+                "min_available_memory_bytes": minimum_available,
+                "capacity_sample_scope": (
+                    "successful samples; breach values are in the raised error"
+                ),
+            }
+            write_json(log.with_suffix(".json"), receipt)
+            if (root / "report").is_dir():
+                write_json(root / "report" / (log.stem + "-command.json"), receipt)
 
 
 def corpus(project: Path) -> dict[str, Any]:
@@ -338,6 +391,7 @@ def worker(root: Path, phase: str, verify: bool) -> None:
     spans: list[dict[str, Any]] = []
     reports: dict[str, Any] = {}
     helper_sha: dict[str, str] = {}
+    reader_timings: dict[str, Any] = {}
     manifests: list[Any] = []
     leases: list[dict[str, Any]] = []
     original_finish = artifact_store._finish
@@ -371,6 +425,15 @@ def worker(root: Path, phase: str, verify: bool) -> None:
                 reports.update(
                     normalized(json.loads(text), Path(options["cwd"]).parent)
                 )
+            if program and program.name == "ProjectRead.lean":
+                from glitnir.lean.observer import OUTPUT_BYTES
+                from glitnir.lean.project import read_regular
+
+                source_report = json.loads(
+                    read_regular(Path(arguments[-1]), OUTPUT_BYTES)
+                )
+                reader_timings.update(source_report.get("timing_ns", {}))
+                validate_reader_timings(reader_timings, time.monotonic() - started)
             return text
         finally:
             usage = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -430,6 +493,19 @@ def worker(root: Path, phase: str, verify: bool) -> None:
         or any(t["status"] != "checked" for t in result["theorems"])
     ):
         write_json(report / "failed.json", result)
+        write_json(
+            report / "failure-metrics.json",
+            {
+                "native": native,
+                "spans": spans,
+                "self_max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+                * 1024,
+                "max_waited_child_rss_bytes": resource.getrusage(
+                    resource.RUSAGE_CHILDREN
+                ).ru_maxrss
+                * 1024,
+            },
+        )
         raise ValueError("The benchmark did not independently check all seven theorems")
     if len(manifests) != 1 or set(reports) != {"reference", "candidate"}:
         raise ValueError("Missing complete input/report evidence")
@@ -443,6 +519,7 @@ def worker(root: Path, phase: str, verify: bool) -> None:
         "phase": phase,
         "check_wall_s": elapsed,
         "self_cpu_s": self_cpu,
+        "self_max_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
         "max_waited_child_rss_bytes": resource.getrusage(
             resource.RUSAGE_CHILDREN
         ).ru_maxrss
@@ -450,6 +527,10 @@ def worker(root: Path, phase: str, verify: bool) -> None:
         "input_map_identity": checked_inputs.identity(manifest),
         "input_map_files": len(manifest["files"]),
         "helper_sha256": helper_sha,
+        "reader_source_sha256": hashlib.sha256(
+            (project_checking.PROGRAMS / "ProjectRead.lean").read_bytes()
+        ).hexdigest(),
+        "reader_timings_ns": reader_timings,
         "artifact_leases": leases,
         "native": native,
         "spans": spans,
@@ -463,7 +544,9 @@ def worker(root: Path, phase: str, verify: bool) -> None:
     write_json(report / "reports-normalized.json", reports)
 
 
-def orchestrate(root: Path, baseline: str, candidate: str) -> None:
+def orchestrate(
+    root: Path, baseline: str, candidate: str, *, allow_reader_change: bool = False
+) -> None:
     """Prepare two pinned runtimes and run cold plus four fixed warm checks."""
     baseline, candidate = revision(baseline), revision(candidate)
     if sys.platform != "linux":
@@ -661,7 +744,16 @@ def orchestrate(root: Path, baseline: str, candidate: str) -> None:
         json.loads((root / f"report/{p}/reports-normalized.json").read_text())
         for p in PHASES
     ]
-    validate_comparison(results, reports)
+    for phase, result in zip(PHASES, results):
+        role = "candidate" if phase.startswith("candidate") else "baseline"
+        if (
+            result["reader_source_sha256"]
+            != bindings[role]["source_files"]["lean/ProjectRead.lean"]
+        ):
+            raise ValueError(
+                "Reader source changed after installed-source verification"
+            )
+    validate_comparison(results, reports, allow_reader_change=allow_reader_change)
     for phase, python in runs:
         command(
             [
@@ -685,6 +777,9 @@ def orchestrate(root: Path, baseline: str, candidate: str) -> None:
         {
             "baseline": baseline,
             "candidate": candidate,
+            "allowed_helper_changes": (
+                ["ProjectRead.lean"] if allow_reader_change else []
+            ),
             "all_report_fields_match": True,
             "input_map_identity": results[0]["input_map_identity"],
             "runs": [
@@ -696,6 +791,7 @@ def orchestrate(root: Path, baseline: str, candidate: str) -> None:
                         "self_cpu_s",
                         "stage_ms",
                         "spans",
+                        "reader_timings_ns",
                     )
                 }
                 for r in results
@@ -715,6 +811,7 @@ def main() -> None:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--baseline")
     parser.add_argument("--candidate")
+    parser.add_argument("--allow-reader-change", action="store_true")
     parser.add_argument("--worker", choices=("check", "verify"))
     parser.add_argument("--phase", choices=("cold-baseline", *PHASES))
     arguments = parser.parse_args()
@@ -731,7 +828,12 @@ def main() -> None:
             raise KeyboardInterrupt("Benchmark orchestration interrupted")
 
         signal.signal(signal.SIGTERM, interrupted)
-        orchestrate(root, arguments.baseline, arguments.candidate)
+        orchestrate(
+            root,
+            arguments.baseline,
+            arguments.candidate,
+            allow_reader_change=arguments.allow_reader_change,
+        )
 
 
 if __name__ == "__main__":

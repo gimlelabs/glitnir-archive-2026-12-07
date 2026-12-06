@@ -47,6 +47,7 @@ def _result() -> dict[str, Any]:
         "input_map_identity": "a" * 64,
         "snapshot_bytes": 123,
         "settings": {"lean_memory_mb": 14336, "lean_thread_arguments": []},
+        "reader_source_sha256": "b" * 64,
         "helper_sha256": {
             name: "b" * 64
             for name in ("ProjectRead.lean", "ProjectReport.lean", "ProjectReplay.lean")
@@ -140,6 +141,33 @@ def test_benchmark_matching_bytes_do_not_upgrade_unknown_provenance(
             mathlib_benchmark_script.validate_verification({**check, "status": status})
 
 
+def test_benchmark_only_allows_an_explicit_source_bound_reader_change(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """An intentional reader change never relaxes reporter/replay byte equality."""
+    rows = [_result() for _ in range(4)]
+    reports = [{"reference": {}, "candidate": {}} for _ in rows]
+    for row in (rows[1], rows[3]):
+        row["helper_sha256"]["ProjectRead.lean"] = "c" * 64
+        row["reader_source_sha256"] = "c" * 64
+    with pytest.raises(ValueError):
+        mathlib_benchmark_script.validate_comparison(rows, reports)
+    mathlib_benchmark_script.validate_comparison(
+        rows, reports, allow_reader_change=True
+    )
+    rows[1]["helper_sha256"]["ProjectReplay.lean"] = "c" * 64
+    with pytest.raises(ValueError):
+        mathlib_benchmark_script.validate_comparison(
+            rows, reports, allow_reader_change=True
+        )
+    rows[1]["helper_sha256"]["ProjectReplay.lean"] = "b" * 64
+    rows[1]["reader_source_sha256"] = "wrong"
+    with pytest.raises(ValueError):
+        mathlib_benchmark_script.validate_comparison(
+            rows, reports, allow_reader_change=True
+        )
+
+
 def test_benchmark_command_failure_retains_bounded_diagnostics(
     mathlib_benchmark_script: ModuleType,
     tmp_path: Path,
@@ -150,6 +178,7 @@ def test_benchmark_command_failure_retains_bounded_diagnostics(
         mathlib_benchmark_script, "capacity", lambda _: {"free_bytes": 20 * 1024**3}
     )
     log = tmp_path / "failure.log"
+    (tmp_path / "report").mkdir()
     with pytest.raises(RuntimeError, match="Benchmark command failed") as failure:
         mathlib_benchmark_script.command(
             [sys.executable, "-c", "print('x' * 10000); raise SystemExit(7)"],
@@ -162,6 +191,7 @@ def test_benchmark_command_failure_retains_bounded_diagnostics(
     receipt = json.loads(log.with_suffix(".json").read_text())
     assert receipt["returncode"] == 7
     assert receipt["leader_reaped"] is True
+    assert json.loads((tmp_path / "report/failure-command.json").read_text()) == receipt
 
 
 def test_benchmark_normalizes_locations_without_rewriting_semantics(
@@ -261,3 +291,38 @@ def test_benchmark_command_reaps_leader_and_stops_descendants(
                     raise
                 time.sleep(0.01)
     assert json.loads(log.with_suffix(".json").read_text())["leader_reaped"] is True
+
+
+def test_benchmark_reader_timings_are_diagnostic_and_bounded(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """Legacy readers omit timings; impossible durations cannot qualify."""
+    validate = mathlib_benchmark_script.validate_reader_timings
+    validate({}, 1.0)
+    valid = {
+        "main": 100,
+        "before_header": 10,
+        "header": 50,
+        "commands": 30,
+        "write": 10,
+    }
+    validate(valid, 1.0)
+    for invalid in (
+        {**valid, "header": -1},
+        {**valid, "main": True},
+        {**valid, "main": 99},
+        {**valid, "extra": 0},
+    ):
+        with pytest.raises(ValueError):
+            validate(invalid, 1.0)
+    with pytest.raises(ValueError):
+        validate(
+            {
+                "main": 1_000_000_000,
+                "before_header": 0,
+                "header": 1_000_000_000,
+                "commands": 0,
+                "write": 0,
+            },
+            0.1,
+        )

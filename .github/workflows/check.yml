@@ -17,6 +17,10 @@ on:
         description: Candidate full commit SHA (same repository)
         type: string
         default: ''
+      allow_reader_change:
+        description: Permit a source-verified reader change (reporter/replay unchanged)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -48,11 +52,16 @@ jobs:
         env:
           BASELINE_REF: ${{ inputs.benchmark_baseline }}
           CANDIDATE_REF: ${{ inputs.benchmark_candidate }}
+          ALLOW_READER_CHANGE: ${{ inputs.allow_reader_change }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
+          benchmark_options=()
+          if [ "$ALLOW_READER_CHANGE" = "true" ]; then
+            benchmark_options+=(--allow-reader-change)
+          fi
           python3 backend/scripts/benchmark_mathlib.py \
             --root "$RUNNER_TEMP/mathlib-benchmark" \
-            --baseline "$BASELINE_REF" --candidate "$CANDIDATE_REF"
+            --baseline "$BASELINE_REF" --candidate "$CANDIDATE_REF" "${benchmark_options[@]}"
       - name: Retain portable results and normalized reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -63,6 +72,8 @@ jobs:
           retention-days: 3
           compression-level: 9
   build:
+    # A manual benchmark builds both pinned wheels itself. Ordinary CI is intact.
+    if: github.event_name != 'workflow_dispatch' || !inputs.mathlib_benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
