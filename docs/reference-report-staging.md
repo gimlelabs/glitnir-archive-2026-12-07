@@ -40,6 +40,19 @@ physical name collisions, malformed links, mid-staging Stop and partial cleanup.
 Native tests run the actual checking pipeline and compare the complete paired
 report against a second invocation using the previous full reference layout for
 `Example`, `Example.Note` and `Example.Deep.Note`. Only ephemeral reference closure
-locations are normalized. A matched full-Mathlib comparison remains required
-before this optimization is qualified; link-count savings alone are not latency
-or memory evidence.
+locations are normalized.
+
+The matched [Linux pilot](https://github.com/gimlelabs/glitnir/actions/runs/47709916792)
+compared installed `9ed506d` and `8792a30` in four fixed baseline/candidate trials.
+Reference-root creation fell from 1.64/1.59 s to 0.96/0.99 s (38–41%); scratch
+cleanup fell from 1.34/1.30 s to 0.93/0.92 s (29–31%). The candidate's full tree
+remained essentially unchanged. This is roughly one second of targeted work
+saved on this fixture. Whole-check times were 74.14/70.24 s versus 69.54/69.94 s:
+only two runs per version, with warming and a small/noisy overall effect.
+
+Peak Python-worker RSS increased about 7–8 MiB for the bounded inventory metadata.
+This does not measure Lean process-tree memory or establish two-worker capacity.
+All five checks passed 7/7 with identical complete reports, actual input identities,
+helper bytes and settings; warm CAS leases added no bytes. All 15 actual-byte
+comparisons matched and retained Unverified Lake provenance. The rebase preserves
+the qualified source tree; later documentation records this evidence only.
