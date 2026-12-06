@@ -1,0 +1,263 @@
+"""The opt-in benchmark rejects invalid comparisons and unsafe scratch roots."""
+
+import copy
+import json
+import sys
+import time
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+
+def test_benchmark_requires_full_pinned_revisions(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """Branch names and shell-like values cannot enter checkout commands."""
+    validate = mathlib_benchmark_script.revision
+    assert validate("a" * 40) == "a" * 40
+    for bad in ("main", "abc123", "../main", "a" * 39 + ";", "a" * 41):
+        with pytest.raises(ValueError, match="40-character"):
+            validate(bad)
+
+
+def test_benchmark_private_directory_rejects_links_and_exposure(
+    mathlib_benchmark_script: ModuleType, tmp_path: Path
+) -> None:
+    """A benchmark never treats a linked or shared location as private scratch."""
+    private = tmp_path / "private"
+    mathlib_benchmark_script.private_directory(private)
+    assert private.stat().st_mode & 0o777 == 0o700
+    link = tmp_path / "link"
+    link.symlink_to(private, target_is_directory=True)
+    with pytest.raises(ValueError, match="private directory"):
+        mathlib_benchmark_script.private_directory(link)
+    private.chmod(0o755)
+    with pytest.raises(ValueError, match="private directory"):
+        mathlib_benchmark_script.private_directory(private)
+
+
+def _result() -> dict[str, Any]:
+    """A complete warm check result, independent of helper implementation."""
+    return {
+        "status": "checked_snapshot",
+        "replay": "imports cached",
+        "theorems": [{"name": f"t{i}", "status": "checked"} for i in range(7)],
+        "input_map_identity": "a" * 64,
+        "snapshot_bytes": 123,
+        "settings": {"lean_memory_mb": 14336, "lean_thread_arguments": []},
+        "helper_sha256": {
+            name: "b" * 64
+            for name in ("ProjectRead.lean", "ProjectReport.lean", "ProjectReplay.lean")
+        },
+        "artifact_leases": [
+            {"used_count": 123, "used_sha256": "d" * 64, "added_bytes": 0}
+        ],
+    }
+
+
+def test_benchmark_accepts_identical_complete_checks(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """Portable input/report equality gates are explicit, not timing-dependent."""
+    rows = [_result() for _ in range(4)]
+    reports = [{"reference": {"constants": []}, "candidate": {"constants": []}}] * 4
+    mathlib_benchmark_script.validate_comparison(rows, reports)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "status",
+        "axiom",
+        "input",
+        "replay",
+        "helper",
+        "missing_helper",
+        "count",
+        "report",
+        "missing_report",
+        "cold_store",
+        "different_store",
+        "settings",
+        "missing_settings",
+    ],
+)
+def test_benchmark_rejects_incomparable_work(
+    mathlib_benchmark_script: ModuleType, mutation: str
+) -> None:
+    """A faster failed, different or incompletely checked workload cannot qualify."""
+    rows = [_result() for _ in range(4)]
+    reports = [copy.deepcopy({"reference": {}, "candidate": {}}) for _ in rows]
+    if mutation == "status":
+        rows[1]["status"] = "unavailable"
+    elif mutation == "axiom":
+        rows[1]["theorems"][0]["status"] = "admitted"
+    elif mutation == "input":
+        rows[1]["input_map_identity"] = "c" * 64
+    elif mutation == "replay":
+        rows[1]["replay"] = "full"
+    elif mutation == "helper":
+        rows[1]["helper_sha256"]["ProjectReplay.lean"] = "c" * 64
+    elif mutation == "missing_helper":
+        for row in rows:
+            row["helper_sha256"].clear()
+    elif mutation == "count":
+        rows[1]["theorems"].pop()
+    elif mutation == "missing_report":
+        reports = [{} for _ in rows]
+    elif mutation == "cold_store":
+        for row in rows:
+            row["artifact_leases"][0]["added_bytes"] = 1
+    elif mutation == "different_store":
+        rows[1]["artifact_leases"][0]["used_sha256"] = "e" * 64
+    elif mutation == "settings":
+        rows[1]["settings"]["lean_thread_arguments"] = ["-j1"]
+    elif mutation == "missing_settings":
+        for row in rows:
+            row["settings"] = {}
+    else:
+        reports[1]["candidate"]["different"] = True
+    with pytest.raises(ValueError):
+        mathlib_benchmark_script.validate_comparison(rows, reports)
+
+
+def test_benchmark_matching_bytes_do_not_upgrade_unknown_provenance(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """Unverified Lake provenance is preserved even when captured bytes match."""
+    check = {"status": "unverified", "inputs_match": True}
+    mathlib_benchmark_script.validate_verification(check)
+    assert check["status"] == "unverified"
+    for match in (False, None):
+        with pytest.raises(ValueError):
+            mathlib_benchmark_script.validate_verification(
+                {**check, "inputs_match": match}
+            )
+    for status in ("matched", "changed", None):
+        with pytest.raises(ValueError):
+            mathlib_benchmark_script.validate_verification({**check, "status": status})
+
+
+def test_benchmark_command_failure_retains_bounded_diagnostics(
+    mathlib_benchmark_script: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preparation failures remain useful without dumping an unbounded log."""
+    monkeypatch.setattr(
+        mathlib_benchmark_script, "capacity", lambda _: {"free_bytes": 20 * 1024**3}
+    )
+    log = tmp_path / "failure.log"
+    with pytest.raises(RuntimeError, match="Benchmark command failed") as failure:
+        mathlib_benchmark_script.command(
+            [sys.executable, "-c", "print('x' * 10000); raise SystemExit(7)"],
+            tmp_path,
+            log,
+            time.monotonic() + 10,
+            cwd=tmp_path,
+        )
+    assert len(str(failure.value)) < 6200
+    receipt = json.loads(log.with_suffix(".json").read_text())
+    assert receipt["returncode"] == 7
+    assert receipt["leader_reaped"] is True
+
+
+def test_benchmark_normalizes_locations_without_rewriting_semantics(
+    mathlib_benchmark_script: ModuleType,
+) -> None:
+    """A string literal containing the scratch path remains comparison evidence."""
+    report = {
+        "reference": {
+            "modules": [
+                ["Own", "/scratch/reference/Own.olean"],
+                ["Nat", "/lean/Nat.olean"],
+            ],
+            "constants": [{"meaning": "/scratch/reference/Own.olean"}],
+        }
+    }
+    before = copy.deepcopy(report)
+    result = mathlib_benchmark_script.normalized(report, Path("/scratch"))
+    assert result["reference"]["modules"][0][1] == "<check>/reference/Own.olean"
+    assert result["reference"]["modules"][1][1] == "/lean/Nat.olean"
+    assert result["reference"]["constants"] == report["reference"]["constants"]
+    assert report == before
+
+
+def test_benchmark_caps_log_files_and_reaps_noisy_commands(
+    mathlib_benchmark_script: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A noisy command cannot consume the runner's reserved disk space."""
+    monkeypatch.setattr(mathlib_benchmark_script, "MAX_LOG_BYTES", 1024)
+    monkeypatch.setattr(
+        mathlib_benchmark_script, "capacity", lambda _: {"free_bytes": 20 * 1024**3}
+    )
+    log = tmp_path / "flood.log"
+    with pytest.raises(RuntimeError, match="log cap"):
+        mathlib_benchmark_script.command(
+            [sys.executable, "-c", "import os; os.write(1, b'x' * 10000000)"],
+            tmp_path,
+            log,
+            time.monotonic() + 10,
+            cwd=tmp_path,
+        )
+    assert log.stat().st_size == 1024
+    assert json.loads(log.with_suffix(".json").read_text())["leader_reaped"] is True
+
+
+@pytest.mark.parametrize("leader_exits", [False, True])
+def test_benchmark_command_reaps_leader_and_stops_descendants(
+    mathlib_benchmark_script: ModuleType,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    leader_exits: bool,
+) -> None:
+    """A TERM-resistant descendant must release its lock after timeout cleanup."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(
+        mathlib_benchmark_script, "capacity", lambda _: {"free_bytes": 20 * 1024**3}
+    )
+    child = (
+        "import fcntl,pathlib,signal,time;"
+        "signal.signal(signal.SIGTERM,signal.SIG_IGN);"
+        "f=open('held.lock','w');fcntl.flock(f,fcntl.LOCK_EX);"
+        "pathlib.Path('ready').touch();time.sleep(30)"
+    )
+    parent = (
+        "import pathlib,subprocess,sys,time\n"
+        f"subprocess.Popen([sys.executable,'-c',{child!r}])\n"
+        "while not pathlib.Path('ready').exists(): time.sleep(0.01)\n"
+        + ("" if leader_exits else "time.sleep(30)\n")
+    )
+    log = tmp_path / "deadline.log"
+
+    def run() -> None:
+        mathlib_benchmark_script.command(
+            [sys.executable, "-c", parent],
+            tmp_path,
+            log,
+            time.monotonic() + 2,
+            cwd=tmp_path,
+        )
+
+    if leader_exits:
+        run()
+    else:
+        with pytest.raises(RuntimeError, match="deadline"):
+            run()
+    assert (tmp_path / "ready").is_file(), "The descendant exercised cleanup"
+    with (tmp_path / "held.lock").open() as released:
+        # Kill delivery precedes scheduling; allow a bounded exit interval.
+        until = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(released, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(0.01)
+    assert json.loads(log.with_suffix(".json").read_text())["leader_reaped"] is True

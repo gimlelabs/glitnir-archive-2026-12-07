@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import NoReturn
 
 import pytest
@@ -21,6 +22,21 @@ from glitnir.providers import EvidenceProvider, EvidenceRequest, Providers
 from glitnir.service import preview as source_preview
 from glitnir.service import runs as source_runs
 from glitnir.service.preview import SourcePreviewService
+
+
+@pytest.fixture
+def mathlib_benchmark_script() -> ModuleType:
+    """Load the optional benchmark driver without running its CLI."""
+    import importlib.util
+
+    script = Path(__file__).parent.parent / "scripts/benchmark_mathlib.py"
+    spec = importlib.util.spec_from_file_location(
+        "mathlib_benchmark_under_test", script
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.fixture
