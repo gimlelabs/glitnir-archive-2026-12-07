@@ -19,6 +19,7 @@ from contextlib import closing
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal, NotRequired, TypedDict
 
+from glitnir.lean.paths import relative_path
 from glitnir.lean.project_snapshot import (
     MAX_SNAPSHOT_FILES,
     MAX_TRAVERSAL_ENTRIES,
@@ -330,7 +331,7 @@ def identity(manifest: InputManifest) -> str:
 def _entry(name: str, original: Path, digest: str, roots: dict[str, Path]) -> InputFile:
     for label, root in roots.items():
         try:
-            relative = original.absolute().relative_to(root.absolute()).as_posix()
+            relative = relative_path(original.absolute(), root.absolute()).as_posix()
         except ValueError:
             continue
         if _relative(relative):
@@ -801,7 +802,7 @@ def record(
                 if label == "toolchain"
                 else name.startswith("sources/")
             ):
-                paths.append(original.relative_to(root).as_posix())
+                paths.append(relative_path(original, root).as_posix())
         inventory[label] = _inventory_digest(paths)
     guard()
     return {
