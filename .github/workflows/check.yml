@@ -4,6 +4,23 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      mathlib_benchmark:
+        description: Run the opt-in pinned Mathlib comparison
+        type: boolean
+        default: false
+      benchmark_baseline:
+        description: Baseline full commit SHA (same repository)
+        type: string
+        default: ''
+      benchmark_candidate:
+        description: Candidate full commit SHA (same repository)
+        type: string
+        default: ''
+      allow_reader_change:
+        description: Permit a source-verified reader change (reporter/replay unchanged)
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -11,7 +28,52 @@ concurrency:
   group: checks-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  mathlib-benchmark:
+    if: github.event_name == 'workflow_dispatch' && inputs.mathlib_benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+      - name: Reserve space on this ephemeral hosted runner
+        if: runner.environment == 'github-hosted'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Install Lean launcher and mandatory sandbox
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes bubblewrap apparmor apparmor-profiles elan
+          sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+      - name: Run cold replay and matched warm comparisons
+        env:
+          BASELINE_REF: ${{ inputs.benchmark_baseline }}
+          CANDIDATE_REF: ${{ inputs.benchmark_candidate }}
+          ALLOW_READER_CHANGE: ${{ inputs.allow_reader_change }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          benchmark_options=()
+          if [ "$ALLOW_READER_CHANGE" = "true" ]; then
+            benchmark_options+=(--allow-reader-change)
+          fi
+          python3 backend/scripts/benchmark_mathlib.py \
+            --root "$RUNNER_TEMP/mathlib-benchmark" \
+            --baseline "$BASELINE_REF" --candidate "$CANDIDATE_REF" "${benchmark_options[@]}"
+      - name: Retain portable results and normalized reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mathlib-benchmark-${{ github.run_id }}
+          path: ${{ runner.temp }}/mathlib-benchmark/report
+          if-no-files-found: warn
+          retention-days: 3
+          compression-level: 9
   build:
+    # A manual benchmark builds both pinned wheels itself. Ordinary CI is intact.
+    if: github.event_name != 'workflow_dispatch' || !inputs.mathlib_benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

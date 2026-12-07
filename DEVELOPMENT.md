@@ -89,6 +89,10 @@ The repository has three parts:
   The separate kernel replay remains the authority. See
   [paired Lean reporting](docs/lean-reporting.md) for the import guards, region
   lifetime, output limits and performance evidence.
+  [Reference report staging](docs/reference-report-staging.md) describes the
+  sparse reference namespace and the unchanged candidate provenance layout.
+  [Reader startup](docs/reader-startup.md) describes the frontend import boundary,
+  private native timing fields and pinned-baseline oracle.
   The [remaining Mathlib bottlenecks](docs/mathlib-check-bottlenecks.md) profile
   prioritizes path/staging work and separates it from reader import loading.
   [Lexical path calculations](docs/lexical-paths.md) describes the POSIX fast

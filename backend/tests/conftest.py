@@ -9,18 +9,218 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from typing import NoReturn
 
 import pytest
 
 from glitnir.lean.checked_inputs import InputManifest
+from glitnir.lean.project_snapshot import ProjectSnapshot
 from glitnir.preview import snapshot as preview_snapshot
 from glitnir.providers import EvidenceProvider, EvidenceRequest, Providers
 from glitnir.service import preview as source_preview
 from glitnir.service import runs as source_runs
 from glitnir.service.preview import SourcePreviewService
+
+
+@pytest.fixture
+def report_staging(tmp_path, request):
+    """A frozen artifact tree with realistic CAS leaf links and separate builds."""
+    module = getattr(request, "param", "Own")
+    artifacts = tmp_path / "snapshot/artifacts"
+    artifacts.mkdir(parents=True)
+    store = tmp_path / "store"
+    store.mkdir()
+    names = [
+        "Library/One.olean",
+        "Library/Deep/Two.olean",
+        "Library/Deep/Two.olean.private",
+        "Foo/Other.olean",
+        "Foo/Bar/Child.olean",
+        "Foo/Bar/Child.olean.server",
+    ]
+    digests = {}
+    for name in names:
+        digest = hashlib.sha256(name.encode()).hexdigest()
+        stored = store / digest[:2] / digest
+        stored.parent.mkdir(exist_ok=True)
+        stored.write_bytes(name.encode())
+        stored.chmod(0o400)
+        target = artifacts / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(stored)
+        digests["artifacts/" + name] = digest
+    root = tmp_path / "check"
+    root.mkdir()
+    builds = {}
+    for key in ("reference", "candidate"):
+        builds[key] = root / key
+        own = builds[key] / Path(*module.split("."))
+        own.parent.mkdir(parents=True)
+        for suffix in (".olean", ".olean.server", ".olean.private"):
+            Path(str(own) + suffix).write_bytes(key.encode() + suffix.encode())
+    frozen = SimpleNamespace(
+        root=root,
+        builds=builds,
+        cancel=threading.Event(),
+        deadline=time.monotonic() + 60,
+        snapshot=ProjectSnapshot(
+            root=artifacts.parent,
+            toolchain=tmp_path / "toolchain",
+            artifacts=artifacts,
+            source=tmp_path / "Source.lean",
+            setup={},
+            identity="",
+            bytes=0,
+            files=len(digests),
+            digests=digests,
+            stores={"artifacts": store},
+        ),
+    )
+    return frozen, SimpleNamespace(module=module)
+
+
+@pytest.fixture
+def mathlib_benchmark_script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Load the optional benchmark driver without running its CLI."""
+    import importlib.util
+
+    script = Path(__file__).parent.parent / "scripts/benchmark_mathlib.py"
+    monkeypatch.syspath_prepend(str(script.parent))
+    spec = importlib.util.spec_from_file_location(
+        "mathlib_benchmark_under_test", script
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def benchmark_resources_script(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    """Import the diagnostic process sampler without starting a command."""
+    import importlib
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parent.parent / "scripts"))
+    return importlib.import_module("benchmark_resources")
+
+
+@pytest.fixture
+def proc_table(tmp_path):
+    """Write synthetic kernel stat rows, replacing the whole observed table."""
+    root = tmp_path / "proc"
+    root.mkdir()
+
+    def write(rows):
+        for directory in root.iterdir():
+            shutil.rmtree(directory)
+        for row in rows:
+            fields = ["0"] * 22
+            fields[0] = row.get("state", "S")
+            fields[1] = str(row["parent"])
+            fields[11] = str(row.get("user", 0))
+            fields[12] = str(row.get("system", 0))
+            fields[13] = fields[14] = "10000000"  # child CPU must not count twice
+            fields[19] = str(row["start"])
+            fields[21] = str(row.get("pages", 0))
+            directory = root / str(row["pid"])
+            directory.mkdir()
+            (directory / "stat").write_text(
+                f'{row["pid"]} ({row.get("name", "lean")}) ' + " ".join(fields) + "\n"
+            )
+
+    return root, write
+
+
+@pytest.fixture
+def benchmark_batch_root(tmp_path):
+    """Private log/report roots for real supervised command-batch regressions."""
+    for name in ("logs", "report"):
+        (tmp_path / name).mkdir(mode=0o700)
+    return tmp_path
+
+
+@pytest.fixture
+def qualification_evidence():
+    """Independent complete receipts for semantic, budget and cleanup gates."""
+    settings = {"lean_memory_mb": 14336, "lean_thread_arguments": ["-j2"]}
+    helpers = {
+        name: "b" * 64
+        for name in (
+            "ProjectRead.lean",
+            "ProjectReport.lean",
+            "ProjectReplay.lean",
+        )
+    }
+
+    def tree():
+        return {
+            "root_identity_bound": True,
+            "sample_count": 10,
+            "remaining_observed_descendants": 0,
+            "unresolved_observed_descendants": 0,
+            "sampled_max_lean_processes": 2,
+        }
+
+    results = []
+    for started, ended in ((1, 5), (6, 10), (11, 16), (11.2, 16.2)):
+        results.append(
+            {
+                "status": "checked_snapshot",
+                "replay": "imports cached",
+                "source_sha256": (
+                    "b65bc83085d1c40691c3ee44f9e011039b"
+                    "33884952e2abe8626907428477b1c7"
+                ),
+                "theorems": [
+                    {"name": f"polynomial_{index:02}", "status": "checked"}
+                    for index in range(12)
+                ],
+                "input_map_identity": "a" * 64,
+                "snapshot_bytes": 123,
+                "helper_sha256": dict(helpers),
+                "reader_source_sha256": "b" * 64,
+                "settings": dict(settings),
+                "remaining_scratch_directories": [],
+                "check_started_monotonic_s": started,
+                "check_ended_monotonic_s": ended,
+                "artifact_leases": [
+                    {"used_count": 123, "used_sha256": "d" * 64, "added_bytes": 0}
+                ],
+            }
+        )
+    batches = []
+    for mode, intervals in (
+        ("sequential", ((0, 4), (5, 9))),
+        ("concurrent", ((0, 5), (0.2, 5.2))),
+    ):
+        batches.append(
+            {
+                "mode": mode,
+                "status": "completed",
+                "process_tree": tree(),
+                "commands": [
+                    {
+                        "launch_offset_s": begin,
+                        "reaped_offset_s": end,
+                        "leader_reaped": True,
+                        "cancelled_by_batch": False,
+                        "process_tree": tree(),
+                    }
+                    for begin, end in intervals
+                ],
+            }
+        )
+    reports = [
+        {"reference": {"constants": []}, "candidate": {"constants": []}}
+        for _ in results
+    ]
+    control = {"reader_source_sha256": "b" * 64, "helper_sha256": helpers}
+    return results, reports, batches, settings, control
 
 
 @pytest.fixture
@@ -1745,3 +1945,131 @@ def paired_report_inputs(tmp_path, request, project_toolchain):
         _isolate(build, isolated, "PairSubject")
         roots.append(isolated)
     return roots, artifacts, reporter, oracle, run
+
+
+@pytest.fixture
+def reader_startup_oracle(tmp_path, project_toolchain):
+    """Run pinned broad/current readers on identical readonly source/setup bytes."""
+    import json
+    import threading
+    import time
+
+    from glitnir.lean.observer import run_observer
+    from glitnir.lean.project_checking import PROGRAMS
+    from glitnir.lean.project_snapshot import SnapshotError
+
+    programs = tmp_path / "programs"
+    programs.mkdir()
+    repository = Path(__file__).resolve().parents[2]
+    baseline = programs / "Baseline.lean"
+    baseline.write_bytes(
+        subprocess.check_output(
+            [
+                "git",
+                "show",
+                "de2af9fff475135f25c1a3c8fa455a3803c84732:"
+                "backend/src/glitnir/lean/ProjectRead.lean",
+            ],
+            cwd=repository,
+            timeout=30,
+        )
+    )
+    current = programs / "Current.lean"
+    shutil.copyfile(PROGRAMS / "ProjectRead.lean", current)
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    artifacts = inputs / "artifacts"
+    artifacts.mkdir()
+    source = inputs / "ReaderSubject.lean"
+    setup = inputs / "setup.json"
+
+    def compare(text, rest=None):
+        source.write_text(text)
+        if "import ReaderPlugin" in text:
+            plugin = inputs / "ReaderPlugin.lean"
+            plugin.write_text(
+                "import Lean.Elab.Command\nimport Lean.Elab.Term\n"
+                "open Lean Elab Term\n"
+                "initialize marker : IO.Ref Nat ← IO.mkRef 7\n"
+                'elab "initialTruth" : term => do\n'
+                '  unless (← marker.get) == 7 do throwError "initializer missing"\n'
+                "  return mkConst ``True\n"
+            )
+            assert (
+                run_observer(
+                    project_toolchain,
+                    [
+                        "lean",
+                        "-M4096",
+                        "-R",
+                        str(inputs),
+                        "-o",
+                        str(artifacts / "ReaderPlugin.olean"),
+                        str(plugin),
+                    ],
+                    cwd=artifacts,
+                    readable=[project_toolchain, plugin],
+                    writable=True,
+                    cancel=threading.Event(),
+                    deadline=time.monotonic() + 120,
+                )
+                == ""
+            )
+        setup.write_text(
+            json.dumps(
+                {
+                    "name": "ReaderSubject",
+                    "isModule": text.startswith("module\n"),
+                    "importArts": {},
+                    "plugins": [],
+                    "dynlibs": [],
+                    "options": {},
+                }
+            )
+        )
+        rows = []
+        for program in (baseline, current):
+            output = tmp_path / program.stem
+            output.mkdir()
+            report = output / "report.json"
+            continuation = []
+            if rest is not None:
+                rest_file = inputs / "Rest.lean"
+                rest_file.write_text(rest)
+                continuation = [str(rest_file)]
+            try:
+                message = run_observer(
+                    project_toolchain,
+                    [
+                        "lean",
+                        "-M4096",
+                        "--run",
+                        str(program),
+                        str(source),
+                        str(setup),
+                        str(artifacts),
+                        "_glitnir_oracle_",
+                        str(output / "ReaderSubject.olean"),
+                        str(report),
+                        *continuation,
+                    ],
+                    cwd=output,
+                    readable=[project_toolchain, inputs, programs],
+                    writable=True,
+                    cancel=threading.Event(),
+                    deadline=time.monotonic() + 120,
+                )
+            except SnapshotError as error:
+                message = str(error)
+            rows.append(
+                {
+                    "message": message,
+                    "report": json.loads(report.read_text()) if report.exists() else {},
+                    "module_files": {
+                        path.name: path.read_bytes() for path in output.glob("*.olean*")
+                    },
+                }
+            )
+        return rows
+
+    return compare

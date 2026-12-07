@@ -2780,10 +2780,12 @@ def _fake_check_stages(tmp_path, monkeypatch) -> list[list[str]]:
         copied = root / "snapshot" / "Source.lean"
         copied.parent.mkdir()
         copied.write_text(options["text"])
+        artifacts = copied.parent / "artifacts"
+        artifacts.mkdir()
         return ProjectSnapshot(
             root=root / "snapshot",
             toolchain=toolchain,
-            artifacts=root / "snapshot",
+            artifacts=artifacts,
             source=copied,
             setup=setup,
             identity="0" * 64,

@@ -229,3 +229,32 @@ def test_pinned_reads_hash_new_file_bytes(snapshot_paths, monkeypatch):
     second = capture._hash_file(parent / "first", max_bytes=100, paths=paths)
     paths.verify()
     assert first != second
+
+
+@pytest.mark.parametrize("kind", ["artifact", "configuration", "toolchain"])
+def test_capture_root_guards_resolve_links_on_every_input(
+    project_snapshot_inputs, tmp_path, kind
+):
+    """Cheaper lexical checks still reject all three physical root-escape paths."""
+    root, toolchain, source, artifact, setup = project_snapshot_inputs
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"outside")
+    configuration = None
+    if kind == "artifact":
+        artifact.unlink()
+        artifact.symlink_to(outside)
+    elif kind == "configuration":
+        (root / "config.toml").symlink_to(outside)
+        configuration = {"config.toml": "0" * 64}
+    else:
+        (toolchain / "lib/lean/Escape.olean").symlink_to(outside)
+    with pytest.raises(capture.SnapshotError, match="escaped|outside"):
+        capture.capture(
+            tmp_path / "snapshot",
+            source,
+            setup,
+            toolchain,
+            root,
+            threading.Event(),
+            configuration=configuration,
+        )

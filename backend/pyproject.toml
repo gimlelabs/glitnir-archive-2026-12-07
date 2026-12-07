@@ -80,7 +80,7 @@ extend_skip_glob = ["tests/fixtures/sample_provider/*"]
 [tool.mypy]
 python_version = "3.12"
 explicit_package_bases = true
-mypy_path = "src"
+mypy_path = ["src", "scripts"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 no_implicit_optional = true
