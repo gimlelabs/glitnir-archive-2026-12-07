@@ -14,6 +14,10 @@ def test_qualification_requires_equal_complete_checks_and_real_overlap(
     "mutation",
     [
         "scratch",
+        "missing_scratch",
+        "scratch_error",
+        "wrong_scratch_root",
+        "wrong_command",
         "budget",
         "binding",
         "helper",
@@ -36,7 +40,17 @@ def test_qualification_refuses_partial_or_incomparable_success(
     """Individual successes cannot compensate for a failed qualification boundary."""
     results, _reports, batches, _settings, control = qualification_evidence
     if mutation == "scratch":
-        results[3]["remaining_scratch_directories"] = ["left-behind"]
+        batches[1]["commands"][1]["post_reap_scratch"]["remaining_directories"] = [
+            "left-behind"
+        ]
+    elif mutation == "missing_scratch":
+        del batches[1]["commands"][1]["post_reap_scratch"]
+    elif mutation == "scratch_error":
+        batches[1]["commands"][1]["post_reap_scratch"]["error"] = "unreadable"
+    elif mutation == "wrong_scratch_root":
+        batches[1]["commands"][1]["post_reap_scratch"]["root"] = "tmp/other"
+    elif mutation == "wrong_command":
+        batches[1]["commands"][1]["command"] = "heavy-concurrent-1"
     elif mutation == "budget":
         for result in results:
             result["settings"]["lean_memory_mb"] = 8192

@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -303,6 +304,37 @@ def stop_group(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=5)
 
 
+def scratch_inventory(
+    root: Path, temporary: Path, original_descriptor: int
+) -> dict[str, Any]:
+    """Record post-reaping directories without sweeping or following root links."""
+    remaining = None
+    error = None
+    relative = str(temporary.relative_to(root))
+    try:
+        descriptor = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            original = os.fstat(original_descriptor)
+            opened = os.fstat(descriptor)
+            if (opened.st_dev, opened.st_ino) != (original.st_dev, original.st_ino):
+                raise OSError("Temporary root changed since worker launch")
+            with os.scandir(descriptor) as entries:
+                remaining = sorted(
+                    entry.name
+                    for entry in entries
+                    if entry.is_dir(follow_symlinks=False) or entry.is_symlink()
+                )
+            current = temporary.stat(follow_symlinks=False)
+            if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+                raise OSError("Temporary root changed during scratch inventory")
+        finally:
+            os.close(descriptor)
+    except OSError as failure:
+        remaining = None
+        error = str(failure)
+    return {"root": relative, "remaining_directories": remaining, "error": error}
+
+
 def command(
     arguments: list[str],
     root: Path,
@@ -314,8 +346,19 @@ def command(
     stop: threading.Event | None = None,
     origin: float | None = None,
     batch_tree: LinuxProcessTree | None = None,
+    scratch_root: Path | None = None,
 ) -> None:
     """Bound preparation/check commands by elapsed time and remaining disk."""
+    if scratch_root is not None and (
+        environment is None
+        or any(
+            environment.get(name) != str(scratch_root)
+            for name in ("TMPDIR", "TMP", "TEMP")
+        )
+    ):
+        raise ValueError(
+            "Scratch inventory must name the worker's actual temporary root"
+        )
     started = time.monotonic()
     if stop is not None and stop.is_set():
         raise RuntimeError("Benchmark batch cancelled before launch")
@@ -326,7 +369,14 @@ def command(
     minimum_available = initial.get("available_memory_bytes")
     written = 0
     print(f"::notice title=Mathlib benchmark::{log.stem}", flush=True)
-    with log.open("wb") as output:
+    with ExitStack() as cleanup, log.open("wb") as output:
+        scratch_descriptor = None
+        if scratch_root is not None:
+            scratch_root.relative_to(root)
+            scratch_descriptor = os.open(
+                scratch_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+            cleanup.callback(os.close, scratch_descriptor)
         process = subprocess.Popen(
             arguments,
             cwd=cwd,
@@ -338,6 +388,7 @@ def command(
         )
         launched = time.monotonic()
         tree = None
+        succeeded = False
         try:
             if sys.platform == "linux":
                 tree = LinuxProcessTree(process.pid)
@@ -382,6 +433,7 @@ def command(
                     failed.seek(max(0, log.stat().st_size - 6000))
                     tail = failed.read(6000).decode("utf-8", errors="replace")
                 raise RuntimeError(f"Benchmark command failed: {arguments[0]}\n{tail}")
+            succeeded = True
         finally:
             stop_group(process)
             if process.stdout is not None:
@@ -395,6 +447,11 @@ def command(
                     tree_result = tree.summary()
                 except (OSError, RuntimeError, ValueError) as error:
                     tree_error = str(error)
+            post_reap_scratch = (
+                scratch_inventory(root, scratch_root, scratch_descriptor)
+                if scratch_root is not None and scratch_descriptor is not None
+                else None
+            )
             receipt = {
                 "command": log.stem,
                 "returncode": process.returncode,
@@ -407,6 +464,7 @@ def command(
                 "cancelled_by_batch": stop is not None and stop.is_set(),
                 "process_tree": tree_result,
                 "process_tree_error": tree_error,
+                "post_reap_scratch": post_reap_scratch,
                 "min_available_memory_bytes": minimum_available,
                 "capacity_sample_scope": (
                     "successful samples; breach values are in the raised error"
@@ -415,6 +473,17 @@ def command(
             write_json(log.with_suffix(".json"), receipt)
             if (root / "report").is_dir():
                 write_json(root / "report" / (log.stem + "-command.json"), receipt)
+            if (
+                post_reap_scratch is not None
+                and (
+                    post_reap_scratch["error"] is not None
+                    or post_reap_scratch["remaining_directories"] != []
+                )
+                and succeeded
+            ):
+                raise RuntimeError(
+                    "Post-reaping scratch inventory failed; see command receipt"
+                )
             if tree_error is not None:
                 raise RuntimeError(f"Process measurement failed: {tree_error}")
             if tree_result and (
@@ -456,6 +525,11 @@ def run_batch(
             stop=stop,
             origin=started,
             batch_tree=tree,
+            scratch_root=(
+                root / "tmp" / name
+                if environment is not None and "TMPDIR" in environment
+                else None
+            ),
         )
 
     try:
@@ -781,7 +855,7 @@ def worker(
         "workload": workload,
         "check_started_monotonic_s": started,
         "check_ended_monotonic_s": started + elapsed,
-        "remaining_scratch_directories": [
+        "pre_exit_scratch_directories": [
             p.name for p in expected_tmp.iterdir() if p.is_dir()
         ],
         "check_wall_s": elapsed,
@@ -829,16 +903,23 @@ def validate_qualification(
             raise ValueError(
                 "Qualification changed worker settings or installed reader"
             )
-        if result.get("remaining_scratch_directories") != []:
-            raise ValueError("A worker left scratch directories behind")
     if len(batches) != 2 or [batch["mode"] for batch in batches] != [
         "sequential",
         "concurrent",
     ]:
         raise ValueError("Both predeclared batch controls are required")
-    for batch in batches:
+    for index, batch in enumerate(batches):
         if batch["status"] != "completed" or len(batch["commands"]) != 2:
             raise ValueError("A worker batch did not complete")
+        for phase, receipt in zip(
+            QUALIFICATION_PHASES[index * 2 : index * 2 + 2], batch["commands"]
+        ):
+            if receipt.get("command") != phase or receipt.get("post_reap_scratch") != {
+                "root": f"tmp/{phase}",
+                "remaining_directories": [],
+                "error": None,
+            }:
+                raise ValueError("Post-reaping worker scratch evidence is incomplete")
         for evidence in (batch, *batch["commands"]):
             tree = evidence.get("process_tree")
             if (
@@ -933,6 +1014,7 @@ def qualify_two_workers(
                 deadline,
                 cwd=repository,
                 environment=phase_environment(root, phase, environment, settings),
+                scratch_root=root / "tmp" / phase,
             )
             comparisons = json.loads(
                 (root / f"report/{phase}/verification.json").read_text()
@@ -1192,6 +1274,7 @@ def orchestrate(
             deadline,
             cwd=repository,
             environment=phase_environment(root, phase, environment),
+            scratch_root=root / "tmp" / phase,
         )
         if phase == "cold-baseline":
             cold = json.loads((root / f"report/{phase}/result.json").read_text())
@@ -1222,6 +1305,7 @@ def orchestrate(
             deadline,
             cwd=repository,
             environment=phase_environment(root, phase, environment),
+            scratch_root=root / "tmp" / phase,
         )
     write_json(
         root / "report/summary.json",

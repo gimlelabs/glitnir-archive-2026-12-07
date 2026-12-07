@@ -185,7 +185,7 @@ def qualification_evidence():
                 "helper_sha256": dict(helpers),
                 "reader_source_sha256": "b" * 64,
                 "settings": dict(settings),
-                "remaining_scratch_directories": [],
+                "pre_exit_scratch_directories": ["glitnir-seccomp-live"],
                 "check_started_monotonic_s": started,
                 "check_ended_monotonic_s": ended,
                 "artifact_leases": [
@@ -205,13 +205,19 @@ def qualification_evidence():
                 "process_tree": tree(),
                 "commands": [
                     {
+                        "command": f"heavy-{mode}-{index + 1}",
+                        "post_reap_scratch": {
+                            "root": f"tmp/heavy-{mode}-{index + 1}",
+                            "remaining_directories": [],
+                            "error": None,
+                        },
                         "launch_offset_s": begin,
                         "reaped_offset_s": end,
                         "leader_reaped": True,
                         "cancelled_by_batch": False,
                         "process_tree": tree(),
                     }
-                    for begin, end in intervals
+                    for index, (begin, end) in enumerate(intervals)
                 ],
             }
         )
