@@ -27,11 +27,11 @@ each stored input, prepared configuration and resolved toolchain library. Every
 checks for a stored input. The predicate alone does not establish physical
 containment: a symlink can be lexically inside a project and resolve outside it.
 
-No-follow
-opens, regular-file/type checks, directory identity and final binding validation,
+No-follow opens, regular-file/type checks, directory identity and final binding validation,
 fresh hashing, output limits, deadlines, cancellation and replay provenance are
-unchanged. No directory-alias layout changes are included. Persisted input-map
-names and identities must remain byte-for-byte compatible.
+unchanged. The separate reference-tree layout optimization is described in
+[reference report staging](reference-report-staging.md). Persisted input-map names
+and identities must remain byte-for-byte compatible.
 
 Tests compare exact return spelling, path type and `ValueError` behavior against
 pathlib for fixed and generated paths. They cover empty roots, anchors, deep
