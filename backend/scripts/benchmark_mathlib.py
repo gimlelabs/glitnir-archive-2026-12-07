@@ -33,6 +33,7 @@ from benchmark_resources import LinuxProcessTree
 GIB = 1024**3
 MIN_FREE = 10 * GIB
 MAX_LOG_BYTES = 16 * 1024**2
+MIN_WORKER_LEAN_MB = 12288
 SOURCE_SHA = "9dcb85c6b95a7e4e85ead676ac93edca402bf07ae5225c7ff70e2e5c33fd0b82"
 DEFAULT_WORKLOAD = "MathlibProofs"
 HEAVY_WORKLOAD = "MathlibProofHeavy"
@@ -102,9 +103,10 @@ def worker_settings(host: dict[str, Any]) -> dict[str, Any]:
     if type(memory) is not int or type(cpus) is not int:
         raise RuntimeError("Two-worker qualification needs known host capacity")
     budget = (memory // 1024**2 - 4096) // 2
-    if budget < 4096 or cpus < 4:
+    if budget < MIN_WORKER_LEAN_MB or cpus < 4:
         raise RuntimeError(
-            "Two-worker qualification needs at least 12 GiB RAM and 4 CPUs"
+            "Full-Mathlib two-worker qualification needs at least 28 GiB RAM "
+            "and 4 CPUs (12 GiB Lean budget each; a 32 GiB host is recommended)"
         )
     return {"lean_memory_mb": min(budget, 16384), "lean_thread_arguments": ["-j2"]}
 
@@ -1018,6 +1020,22 @@ def orchestrate(
             "Benchmark preparation requires 35 GiB free disk and 12 GiB RAM"
         )
     write_json(root / "report/host.json", host)
+    if qualify_workers:
+        try:
+            worker_settings(host)
+        except RuntimeError as error:
+            write_json(
+                root / "report/worker-qualification.json",
+                {
+                    "status": "failed",
+                    "stage": "capacity_preflight",
+                    "workload": HEAVY_WORKLOAD,
+                    "host": host,
+                    "batches": [],
+                    "error": str(error),
+                },
+            )
+            raise
     deadline = time.monotonic() + 90 * 60
     repository = Path(__file__).resolve().parents[2]
     runtimes = {}

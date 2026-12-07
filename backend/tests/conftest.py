@@ -147,7 +147,7 @@ def benchmark_batch_root(tmp_path):
 @pytest.fixture
 def qualification_evidence():
     """Independent complete receipts for semantic, budget and cleanup gates."""
-    settings = {"lean_memory_mb": 6144, "lean_thread_arguments": ["-j2"]}
+    settings = {"lean_memory_mb": 14336, "lean_thread_arguments": ["-j2"]}
     helpers = {
         name: "b" * 64
         for name in (

@@ -21,10 +21,6 @@ on:
         description: Permit a source-verified reader change (reporter/replay unchanged)
         type: boolean
         default: false
-      qualify_workers:
-        description: Add bounded proof-heavier sequential/two-worker qualification
-        type: boolean
-        default: false
 permissions:
   contents: read
   actions: read
@@ -33,7 +29,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   mathlib-benchmark:
-    if: github.event_name == 'workflow_dispatch' && (inputs.mathlib_benchmark || inputs.qualify_workers)
+    if: github.event_name == 'workflow_dispatch' && inputs.mathlib_benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -57,15 +53,11 @@ jobs:
           BASELINE_REF: ${{ inputs.benchmark_baseline }}
           CANDIDATE_REF: ${{ inputs.benchmark_candidate }}
           ALLOW_READER_CHANGE: ${{ inputs.allow_reader_change }}
-          QUALIFY_WORKERS: ${{ inputs.qualify_workers }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           benchmark_options=()
           if [ "$ALLOW_READER_CHANGE" = "true" ]; then
             benchmark_options+=(--allow-reader-change)
-          fi
-          if [ "$QUALIFY_WORKERS" = "true" ]; then
-            benchmark_options+=(--qualify-workers)
           fi
           python3 backend/scripts/benchmark_mathlib.py \
             --root "$RUNNER_TEMP/mathlib-benchmark" \
@@ -81,7 +73,7 @@ jobs:
           compression-level: 9
   build:
     # A manual benchmark builds both pinned wheels itself. Ordinary CI is intact.
-    if: github.event_name != 'workflow_dispatch' || !(inputs.mathlib_benchmark || inputs.qualify_workers)
+    if: github.event_name != 'workflow_dispatch' || !inputs.mathlib_benchmark
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

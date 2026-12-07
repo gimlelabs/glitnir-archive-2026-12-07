@@ -348,17 +348,71 @@ def test_qualification_budget_reserves_host_memory_before_selecting_limits(
     """A small host is refused, rather than clamped upward into overcommit."""
     gib = 1024**3
     select = mathlib_benchmark_script.worker_settings
-    assert select({"memory_bytes": 16 * gib, "cpus": 4}) == {
-        "lean_memory_mb": 6144,
+    assert select({"memory_bytes": 32 * gib, "cpus": 4}) == {
+        "lean_memory_mb": 14336,
         "lean_thread_arguments": ["-j2"],
     }
+    assert select({"memory_bytes": 28 * gib, "cpus": 4})["lean_memory_mb"] == 12288
     assert select({"memory_bytes": 128 * gib, "cpus": 8})["lean_memory_mb"] == 16384
     for host in (
         {"memory_bytes": 10 * gib, "cpus": 4},
-        {"memory_bytes": 16 * gib, "cpus": 2},
+        {"memory_bytes": 16 * gib, "cpus": 4},
+        {"memory_bytes": 27 * gib, "cpus": 4},
+        {"memory_bytes": 32 * gib, "cpus": 2},
     ):
         with pytest.raises(RuntimeError):
             select(host)
+
+
+def test_undersized_worker_host_fails_before_builds_or_cold_replay(
+    mathlib_benchmark_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The observed 16 GiB failure becomes an early, durable capacity rejection."""
+    module = mathlib_benchmark_script
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    monkeypatch.setattr(
+        module,
+        "capacity",
+        lambda _: {"free_bytes": 40 * 1024**3, "memory_bytes": 16 * 1024**3, "cpus": 4},
+    )
+
+    def unexpected_command(*args, **kwargs):
+        pytest.fail("An undersized qualification host started a build or check")
+
+    monkeypatch.setattr(module, "command", unexpected_command)
+    with pytest.raises(RuntimeError, match="28 GiB"):
+        module.orchestrate(tmp_path, "a" * 40, "b" * 40, qualify_workers=True)
+    receipt = json.loads((tmp_path / "report/worker-qualification.json").read_text())
+    assert receipt["status"] == "failed"
+    assert receipt["stage"] == "capacity_preflight"
+    assert receipt["batches"] == []
+    assert receipt["host"]["memory_bytes"] == 16 * 1024**3
+    assert not list((tmp_path / "revisions").iterdir())
+
+
+def test_ordinary_comparison_still_accepts_the_standard_host(
+    mathlib_benchmark_script: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The two-worker policy cannot disable the independent one-worker benchmark."""
+    module = mathlib_benchmark_script
+    monkeypatch.setattr(module.sys, "platform", "linux")
+    monkeypatch.setattr(
+        module,
+        "capacity",
+        lambda _: {"free_bytes": 40 * 1024**3, "memory_bytes": 16 * 1024**3, "cpus": 4},
+    )
+
+    def started(*args, **kwargs):
+        raise RuntimeError("ordinary comparison started")
+
+    monkeypatch.setattr(module, "command", started)
+    with pytest.raises(RuntimeError, match="ordinary comparison started"):
+        module.orchestrate(tmp_path, "a" * 40, "b" * 40)
+    assert not (tmp_path / "report/worker-qualification.json").exists()
 
 
 def test_qualification_requires_all_named_checked_theorems(

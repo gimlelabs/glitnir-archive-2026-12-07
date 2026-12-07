@@ -33,8 +33,26 @@ identical. This exception is recorded in the results.
 
 ## Two-worker qualification
 
-Set `qualify_workers` (which also runs the normal comparison), or pass the driver's
-`--qualify-workers` flag. After the ordinary result is saved, the candidate runs two
+Run the driver's `--qualify-workers` flag on a Linux host with at least 28 GiB
+physical RAM, four CPUs and 35 GiB free disk; a 32 GiB host is the recommended
+rehearsal size. It needs Git, uv, the Lean launcher and a working mandatory Linux
+sandbox, as prepared by the ordinary CI job. For example, from a full checkout:
+
+```sh
+python3 backend/scripts/benchmark_mathlib.py \
+  --root /tmp/glitnir-worker-qualification \
+  --baseline BASELINE_FULL_SHA --candidate CANDIDATE_FULL_SHA \
+  --allow-reader-change --qualify-workers
+```
+
+Use full same-repository commits and a fresh empty private root. Permit the reader
+exception only when comparing that deliberate helper change. Host capacity is
+checked before wheel builds or cold replay. The standard hosted CI job runs the
+ordinary comparison; its 16 GB runner does not offer a two-worker option.
+Run on a VM or bare-metal host without a narrower container/cgroup allowance;
+this driver measures host resources and does not infer container limits.
+
+After the ordinary result is saved, the candidate runs two
 sequential controls followed by two concurrent proof-heavier checks. Each worker
 gets its own actual `tempfile` root, Lean slot, scratch, manifests, receipts and
 outputs. Workers share the same prepared project and normal cooperating CAS/replay
@@ -43,9 +61,18 @@ This is a checker experiment on one host, not Taskvalet agent/deployment testing
 
 Both modes use the same explicit per-worker settings: two Lean threads and
 `min(16384, floor((physical MiB - 4096) / 2))` for Lean's allocation budget. The
-experiment refuses fewer than four CPUs or a budget below 4096 MiB per worker;
+experiment refuses fewer than four CPUs or a budget below 12288 MiB per worker;
 it never clamps an insufficient budget upward. `-M`/`-j` are Lean controls, not OS
 RSS or CPU quotas. Global capacity guards still apply while both workers run.
+This minimum is a conservative qualification policy, not a capacity guarantee.
+
+[Run 47719576510](https://github.com/gimlelabs/glitnir/actions/runs/47719576510)
+completed its ordinary full-Mathlib comparison, then failed the first heavier
+sequential reader at its 5943 MiB Lean limit on a 16 GB host. No concurrent check
+ran. The failed control's leader was reaped with no live or unresolved observed
+descendants. Its result is a failed qualification, not evidence that two workers
+fit. The early capacity check preserves that evidence and avoids repeating the
+long cold replay on a host known to be too small for this budget policy.
 
 A successful qualification requires all twelve named theorems from each check,
 identical complete reports/maps/source/helper bytes and cache work, matching
