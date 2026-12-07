@@ -77,7 +77,16 @@ long cold replay on a host known to be too small for this budget policy.
 A successful qualification requires all twelve named theorems from each check,
 identical complete reports/maps/source/helper bytes and cache work, matching
 actual bytes, reaped workers, no live or unresolved observed descendants and no leftover scratch
-directories. Both process lifetimes and actual check intervals must overlap, with
+directories. Scratch acceptance uses the parent command receipt's
+`post_reap_scratch` inventory, collected after command-group cleanup and leader
+reaping, including on failure. The worker's `pre_exit_scratch_directories` is
+only diagnostic: the mandatory sandbox's process-lifetime seccomp directory is
+normally removed at Python exit. The parent never sweeps leftovers to pass;
+missing, unreadable, linked or changed temp roots and surviving directories fail
+closed. The parent holds a no-follow directory descriptor from before launch until after
+inventory, so replacing a phase root with an empty directory cannot hide leftovers.
+Each receipt names the same phase temp root supplied to its worker.
+Both process lifetimes and actual check intervals must overlap, with
 two live Lean processes observed together. Any worker failure or interruption sets
 a shared stop signal before the executor waits for peers. Partial receipts are
 retained and qualification stays failed/nonzero. The completed ordinary comparison
